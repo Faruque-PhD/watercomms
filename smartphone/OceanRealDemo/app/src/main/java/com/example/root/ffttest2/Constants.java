@@ -105,8 +105,8 @@ public class Constants {
 //    public static int FEEDBACK_SNR_THRESH = 5;
 
     public static int SNR_THRESH1 = 3;
-    public static int SNR_THRESH2 = 0;
-    public static int SNR_THRESH2_2 = 3;
+    public static int SNR_THRESH2 = 6;  // Increased from 0 to 6 dB to filter out noise/spurious peaks
+    public static int SNR_THRESH2_2 = 6;
 
     static int SyncLag = 2;
     static int WaitForFeedbackTimeDefault = 1;
@@ -462,7 +462,7 @@ public class Constants {
     static boolean SEND_DATA = true;
     static int SendPad = 100;
     static int data_symreps = 1;
-    static int chanest_symreps = 7;
+    static int chanest_symreps = 10;  // Increased from 7 to 10 for better SNR averaging
     static EstSignalType est_sig = EstSignalType.Chirp;
     static boolean TEST = true;
     static short[] data_nocode;
