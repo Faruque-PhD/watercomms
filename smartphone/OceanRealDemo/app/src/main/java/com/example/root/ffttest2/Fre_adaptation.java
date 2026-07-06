@@ -14,11 +14,14 @@ public class Fre_adaptation {
         int total_bins = SNR.length;
         int[] select_idx = new int[]{-1, -1};
         
-        int MIN_CARRIERS = 20;
+        int MIN_CARRIERS = 6;  // Minimum carrier count for reliable demodulation
+        int MAX_CARRIERS = 10; // Maximum carrier count to avoid excessive bandwidth and noise
         if (total_bins < MIN_CARRIERS) MIN_CARRIERS = total_bins;
+        if (MAX_CARRIERS > total_bins) MAX_CARRIERS = total_bins;
 
-        // Phase 1: Try to find a contiguous block of at least MIN_CARRIERS that meets the threshold
-        for(int L = total_bins; L >= MIN_CARRIERS ; L--){
+        // Phase 1: Try to find a contiguous block between MIN_CARRIERS and MAX_CARRIERS that meets the threshold
+        // Start with MAX_CARRIERS first to use most of the available bandwidth while staying reasonable
+        for(int L = Math.min(MAX_CARRIERS, total_bins); L >= MIN_CARRIERS ; L--){
             double incre = Utils.mag2db((double)(total_bins)/(double)(L))/2*Constants.FreAdaptScaleFactor;
             int best_idx = -1;
             double best_valley = -1000;
