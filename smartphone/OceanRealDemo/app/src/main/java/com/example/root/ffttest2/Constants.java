@@ -105,8 +105,8 @@ public class Constants {
 //    public static int FEEDBACK_SNR_THRESH = 5;
 
     public static int SNR_THRESH1 = 3;
-    public static int SNR_THRESH2 = 6;  // Increased from 0 to 6 dB to filter out noise/spurious peaks
-    public static int SNR_THRESH2_2 = 6;
+    public static int SNR_THRESH2 = 10;  // Increased from 6 to 10 dB to reject noise (must reject spurious peaks)
+    public static int SNR_THRESH2_2 = 10;  // Match SNR_THRESH2
 
     static int SyncLag = 2;
     static int WaitForFeedbackTimeDefault = 1;
@@ -456,13 +456,13 @@ public class Constants {
     static int preambleStartFreq;
     static int preambleEndFreq;
     static int chirpPreambleTime = 160; // milliseconds
-    static int preambleTime = 160; // milliseconds
+    static int preambleTime = 250; // Increased from 160ms to 250ms for better sounding SNR averaging
     static int fbackTime = 160; // milliseconds
     static boolean DecodeData = false;
     static boolean SEND_DATA = true;
     static int SendPad = 100;
     static int data_symreps = 1;
-    static int chanest_symreps = 10;  // Increased from 7 to 10 for better SNR averaging
+    static int chanest_symreps = 12;  // Increased from 10 to 12 for more robust channel estimation
     static EstSignalType est_sig = EstSignalType.Chirp;
     static boolean TEST = true;
     static short[] data_nocode;

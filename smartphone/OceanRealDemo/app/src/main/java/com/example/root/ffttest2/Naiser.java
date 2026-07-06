@@ -33,7 +33,8 @@ public class Naiser {
                     Rd = Rd + Utils.sum_multiple(seg2, seg2);
                 }
             }
-            naiser_corr[num] = Pd/Rd/(L-1)*L;
+            // FIXED: Added a small epsilon (1.0) to denominator to prevent unstable ratios on near-silence
+            naiser_corr[num] = Pd / (Rd + 1.0) / (L-1) * L;
             num ++;
         }
 

@@ -8,8 +8,7 @@ import java.util.Arrays;
 public class ChannelEstimate {
     public static int[] extractSignal_withsymbol_helper(Activity av, double[] rec, int start_point, int m_attempt) {
         int rx_preamble_start = start_point;
-        rx_preamble_start+=240;
-
+        // FIXED: Removed incorrect 240-sample offset that shifted the channel estimation window out of sync with the decoder.
         int rx_preamble_end = rx_preamble_start + (int) (((Constants.preambleTime / 1000.0) * Constants.fs)) - 1;
 
         if (rx_preamble_end - 1 > rec.length || rx_preamble_start < 0) {

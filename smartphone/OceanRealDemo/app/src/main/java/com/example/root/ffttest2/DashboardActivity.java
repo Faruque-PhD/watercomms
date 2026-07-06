@@ -359,10 +359,14 @@ public class DashboardActivity extends AppCompatActivity implements ImageAssembl
 
         Constants.user = Constants.User.Alice;
         // Even smaller payload for Optical to ensure we get progress updates more often
-        int payloadSize = isAcoustic ? 128 : 32; 
-        List<ImagePacket> packets = ImagePacketizer.packetize(selectedBitmap, (int)System.currentTimeMillis(), payloadSize);
+        int payloadSize = isAcoustic ? ImagePacketizer.DEFAULT_PAYLOAD_SIZE : 32; 
+        List<ImagePacket> packets = ImagePacketizer.packetize(
+                selectedBitmap,
+                (int) System.currentTimeMillis(),
+                payloadSize,
+                isAcoustic);
         
-        int estSecondsPerPacket = isAcoustic ? 3 : (payloadSize + 9) * 2;
+        int estSecondsPerPacket = isAcoustic ? 3 * 2 : (payloadSize + 9) * 2;
         statusConsole.setText("Igniting Transmission...\nPackets: " + packets.size() + " (Est: " + (packets.size() * estSecondsPerPacket / 60) + " mins " + (packets.size() * estSecondsPerPacket % 60) + " secs)");
         circularProgress.setVisibility(View.VISIBLE);
         circularProgress.setProgress(0);
@@ -498,7 +502,7 @@ public class DashboardActivity extends AppCompatActivity implements ImageAssembl
                         int idx = bitStream.indexOf(magic);
 
                         if (idx != -1) {
-                            int payloadSize = isAcoustic ? 128 : 32;
+                            int payloadSize = isAcoustic ? ImagePacketizer.DEFAULT_PAYLOAD_SIZE : 32;
                             int totalPacketBits = (ImagePacket.HEADER_SIZE + payloadSize) * 8;
                             
                             if (bitStream.length() >= idx + totalPacketBits) {

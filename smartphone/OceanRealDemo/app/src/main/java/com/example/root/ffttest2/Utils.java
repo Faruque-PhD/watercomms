@@ -758,7 +758,8 @@ public class Utils {
                 max=legit2[1];
                 maxidx = idx;
             }
-            if (legit2[0] > 0) {
+            // FIXED: Added Xcorr magnitude threshold check to prevent triggers on weak periodic noise
+            if (legit2[0] > 0 && corr[cands[j]] > Constants.MinXcorrVal) {
                 // FIXED: Return the refined peak index from Naiser instead of the rough rough index
                 return new double[]{corr[cands[j]], legit2[0], legit2[1]};
             }
@@ -859,6 +860,9 @@ public class Utils {
             Constants._OfflineRecorder = new OfflineRecorder(
                     MainActivity.av, Constants.fs, filename);
             Constants._OfflineRecorder.start2();
+        } else {
+            // If the recorder is already running, flush old data to avoid echo triggers
+            Constants._OfflineRecorder.flush();
         }
 
         int MAX_WINDOWS = 0;
@@ -869,19 +873,19 @@ public class Utils {
         int ChirpSamples = (int)((Constants.preambleTime/1000.0)*Constants.fs);
         if (sigType.equals(Constants.SignalType.Sounding)) {
             if (Constants.Ns==960||Constants.Ns==1920) {
-                MAX_WINDOWS = 2;
+                MAX_WINDOWS = 1;
             }
             else if (Constants.Ns==4800) {
-                MAX_WINDOWS=3;
+                MAX_WINDOWS=1;
             }
             else if (Constants.Ns==9600) {
-                MAX_WINDOWS=3;
+                MAX_WINDOWS=1;
             }
             timeout = 30;
             len = ChirpSamples+Constants.ChirpGap+((Constants.Ns+Constants.Cp)*Constants.chanest_symreps);
         }
         else if (sigType.equals(Constants.SignalType.Feedback)) {
-            MAX_WINDOWS = 2;
+            MAX_WINDOWS = 1;
             if (Constants.Ns==960||Constants.Ns==1920) {
                 timeout = 5;
             }
@@ -894,7 +898,7 @@ public class Utils {
             len = (int)(ChirpSamples+Constants.ChirpGap+((fbackTime/1000.0)*Constants.fs));
         }
         else if (sigType.equals(Constants.SignalType.DataRx)) {
-            MAX_WINDOWS = 2;
+            MAX_WINDOWS = 1;
             if (expectedLen > 0) {
                 len = expectedLen;
             } else {

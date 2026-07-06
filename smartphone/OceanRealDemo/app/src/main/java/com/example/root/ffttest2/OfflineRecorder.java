@@ -75,6 +75,20 @@ public class OfflineRecorder extends Thread {
         }
     }
 
+    /**
+     * Flushes the circular buffer by moving the read pointer to the current write pointer.
+     * This ensures that only new audio recorded after this call is processed.
+     */
+    public void flush() {
+        bufferLock.lock();
+        try {
+            read_pointer = write_pointer;
+            Log.d("OfflineRecorder", "Buffer flushed. Read pointer caught up to write pointer.");
+        } finally {
+            bufferLock.unlock();
+        }
+    }
+
     public void start2() {
         recording = true;
         this.start();

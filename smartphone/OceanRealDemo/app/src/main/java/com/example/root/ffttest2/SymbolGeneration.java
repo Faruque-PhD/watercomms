@@ -187,25 +187,33 @@ public class SymbolGeneration {
             numberOfDataBits += bits_seg.length+", ";
             bitsWithoutPadding += Utils.trim(Arrays.toString(bits_seg))+", ";
 
+            // Pad data segment to data_per_sym length (fixed for reproducible shuffle)
+            short[] data_bits = new short[data_per_sym];
+            for (int j = 0; j < data_per_sym; j++) {
+                if (j < bits_seg.length) {
+                    data_bits[j] = bits_seg[j];
+                } else {
+                    data_bits[j] = 0; // Zero-pad (deterministic padding for correct unshuffle)
+                }
+            }
+
+            // FIXED: Shuffle only data bits (same length as what receiver will unshuffle)
+            if (Constants.INTERLEAVE) {
+                shuffleArray(data_bits, i);
+            }
+
+            // Insert data bits and pilots into carrier array
             short[] tx_bits = new short[valid_carrier.length];
             int data_idx = 0;
             for (int j = 0; j < valid_carrier.length; j++) {
                 if (Constants.USE_PILOTS && (j % Constants.PILOT_SPACING == 0)) {
-                    tx_bits[j] = 0; // Pilot bit (results in phase 0 difference)
+                    tx_bits[j] = 0; // Pilot (0-phase reference)
                 } else {
-                    if (data_idx < bits_seg.length) {
-                        tx_bits[j] = bits_seg[data_idx++];
-                    } else {
-                        tx_bits[j] = (short) (Math.random() > 0.5 ? 1 : 0); // Padding
-                    }
+                    tx_bits[j] = data_idx < data_per_sym ? data_bits[data_idx++] : 0;
                 }
             }
 
             bitsWithPadding += Utils.trim(Arrays.toString(tx_bits))+", ";
-
-            if (Constants.INTERLEAVE) {
-                shuffleArray(tx_bits, i);
-            }
 
             if (Constants.DIFFERENTIAL) {
                 tx_bits = transform_bits(bit_list[i], tx_bits);
@@ -262,7 +270,11 @@ public class SymbolGeneration {
     }
 
     public static short[] getTrainingSymbol(int[] valid_carrier) {
-        short[] training_bits = Utils.segment(Constants.pn60_bits, 0, valid_carrier.length - 1);
+        // FIXED: Use wrap-around to match generateDataSymbols (which uses i % pn60_bits.length)
+        short[] training_bits = new short[valid_carrier.length];
+        for (int i = 0; i < valid_carrier.length; i++) {
+            training_bits[i] = Constants.pn60_bits[i % Constants.pn60_bits.length];
+        }
         short[] symbol = generate_helper(
                 training_bits,
                 valid_carrier,

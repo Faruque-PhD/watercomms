@@ -45,12 +45,24 @@ public class Decoder {
         int bin2 = (valid_bins != null && valid_bins.length >= 1 && valid_bins[valid_bins.length - 1] != -1) ? 
                    valid_bins[valid_bins.length - 1] : 79;
 
-        // Image packets are typically 128 bytes (1024 bits) + 9 byte header = 1096 bits.
-        // The Viterbi encoder adds (K-1) flushing bits. 
-        int uncodedBits = 1096;
+        // Acoustic packets are transmitted as fixed-size payload blocks so Bob can
+        // know the OFDM burst length before decoding the packet header.
+        int uncodedBits = com.example.root.ffttest2.transport.ImagePacket.serializedSizeBits(
+                com.example.root.ffttest2.transport.ImagePacketizer.DEFAULT_PAYLOAD_SIZE);
         int expectedBits = (uncodedBits + Constants.cc[2] - 1) * 2;
-        int[] binFillOrder = SymbolGeneration.binFillOrder(Utils.arange(bin1, bin2), expectedBits);
-        Log.d("BOB", "Expected Bits: " + expectedBits + " | Symbols needed: " + binFillOrder[0] + " | Bins: [" + bin1 + ", " + bin2 + "]");
+
+        // Compute carrier/pilot layout (must match generateDataSymbols exactly)
+        int numCarriers = bin2 - bin1 + 1;
+        int data_per_sym;
+        int numrounds;
+        if (Constants.USE_PILOTS) {
+            int pilots_per_sym = (int) Math.ceil((double) numCarriers / Constants.PILOT_SPACING);
+            data_per_sym = numCarriers - pilots_per_sym;
+        } else {
+            data_per_sym = numCarriers;
+        }
+        numrounds = (int) Math.ceil((double) expectedBits / (double) data_per_sym);
+        Log.d("BOB", "Expected Bits: " + expectedBits + " | Symbols needed: " + numrounds + " | Bins: [" + bin1 + ", " + bin2 + "] | data_per_sym: " + data_per_sym);
 
         int ptime = PreambleGen.preamble_s().length;
         int start = ptime + Constants.ChirpGap;
@@ -95,7 +107,7 @@ public class Decoder {
             MainActivity.activityInstance.logPerf("BOB", "PROC_LATENCY", "ChanEst:" + (tChanEst - tFiltered) + "ms");
         }
 
-        int numsyms = binFillOrder[0];
+        int numsyms = numrounds;
         double[][][] symbols = new double[numsyms + 1][][];
         symbols[0] = recovered_pilot_sym;
 
@@ -139,13 +151,20 @@ public class Decoder {
         }
 
         StringBuilder codedBuilder = new StringBuilder();
+        int extractedBits = 0;
         for (int i = 0; i < demodulatedBits.length; i++) {
-            short[] newbits = SymbolGeneration.unshuffle(demodulatedBits[i], i);
-            // Only take the number of bits that Alice actually put in this symbol
-            int bitsInThisSymbol = (i < actualFilled) ? binFillOrder[i + 1] : 0;
-            for (int j = 0; j < bitsInThisSymbol; j++) {
+            // demodulatedBits[i] has length dataBins (pilots already stripped by pskdemod_differential)
+            // Unshuffle the data_bits array — same length as sender shuffled
+            short[] dataBits = demodulatedBits[i];
+            short[] newbits = SymbolGeneration.unshuffle(dataBits, i);
+            // Take exactly data_per_sym bits from this symbol (uniform, matching sender)
+            // For the very last symbol, only take what we still need
+            int bitsToTake = Math.min(data_per_sym, expectedBits - extractedBits);
+            if (bitsToTake <= 0) break;
+            for (int j = 0; j < bitsToTake && j < newbits.length; j++) {
                 codedBuilder.append(newbits[j]);
             }
+            extractedBits += bitsToTake;
         }
         String coded = codedBuilder.toString();
 
@@ -283,4 +302,3 @@ public class Decoder {
         return bytes;
     }
 }
-

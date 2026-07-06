@@ -31,6 +31,14 @@ public class ImagePacket implements Serializable {
         this.payload = payload;
     }
 
+    public static int serializedSizeBytes(int payloadSize) {
+        return HEADER_SIZE + payloadSize + CRC_SIZE;
+    }
+
+    public static int serializedSizeBits(int payloadSize) {
+        return serializedSizeBytes(payloadSize) * 8;
+    }
+
     /**
      * Serializes the packet into a byte array for transmission.
      */

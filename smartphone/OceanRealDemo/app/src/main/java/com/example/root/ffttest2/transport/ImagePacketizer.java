@@ -10,7 +10,7 @@ import java.util.List;
  * Splits a Bitmap into ImagePackets for transmission.
  */
 public class ImagePacketizer {
-    public static final int DEFAULT_PAYLOAD_SIZE = 128;
+    public static final int DEFAULT_PAYLOAD_SIZE = 32;
     public static final int JPEG_QUALITY = 10; // Ultra-low quality for 100bps channels
     public static final int RESIZE_LIMIT = 32; // 32x32 is the sweet spot for recognition
 
@@ -18,6 +18,15 @@ public class ImagePacketizer {
      * Compresses the bitmap and splits it into packets.
      */
     public static List<ImagePacket> packetize(Bitmap bitmap, int imageId, int payloadSize) {
+        return packetize(bitmap, imageId, payloadSize, false);
+    }
+
+    /**
+     * Compresses the bitmap and splits it into packets.
+     * When {@code padPayloads} is true, every packet is emitted with the same payload size.
+     * This is required by the acoustic path because Bob must know the packet length before decode.
+     */
+    public static List<ImagePacket> packetize(Bitmap bitmap, int imageId, int payloadSize, boolean padPayloads) {
         // Step 0: Resize for transmission efficiency (Strict 32x32 for Color)
         int width = bitmap.getWidth();
         int height = bitmap.getHeight();
@@ -46,7 +55,8 @@ public class ImagePacketizer {
             int start = i * payloadSize;
             int end = Math.min(start + payloadSize, imageData.length);
             int currentChunkSize = end - start;
-            byte[] chunk = new byte[currentChunkSize];
+            int emittedChunkSize = padPayloads ? payloadSize : currentChunkSize;
+            byte[] chunk = new byte[emittedChunkSize];
             System.arraycopy(imageData, start, chunk, 0, currentChunkSize);
 
             ImagePacket packet = new ImagePacket(

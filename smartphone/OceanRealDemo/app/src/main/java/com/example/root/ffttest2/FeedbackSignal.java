@@ -192,47 +192,84 @@ public class FeedbackSignal {
         return freqs;
     }
 
-    public static int[] decodeFeedbackSignal(double[] smooth_sig) {
-        LinkedList<Bin> allBins = new LinkedList<>();
-        // Frequency resolution: fs / N_fft. Since smooth_sig.length is N_fft (7680), 
-        // and it covers 0..fs, spacing is 48000/7680 = 6.25Hz.
-        double spacing = (double) Constants.fs / smooth_sig.length;
-        
-        // 1. Find peaks ONLY in the first half of the spectrum (0..fs/2) 
-        // and within a sane acoustic range (1000Hz - 8000Hz)
-        int searchLimit = smooth_sig.length / 2;
-        for (int i = 2; i < searchLimit; i++) {
-            double freq = i * spacing;
-            if (freq < 800 || freq > 8000) continue; // Ignore out-of-range noise
+    public static int[] decodeFeedbackSignal(double[] feedback_spec_db) {
+        LinkedList<Bin> bins = new LinkedList<>();
+        int feedbackFreqSpacing = Constants.fs / feedback_spec_db.length;
+        int startIdx = Math.max(5, Constants.f_range[0] / feedbackFreqSpacing);
+        int endIdx = Math.min((feedback_spec_db.length / 2) - 5, Constants.f_range[1] / feedbackFreqSpacing);
 
-            if (smooth_sig[i] > smooth_sig[i-1] && smooth_sig[i] > smooth_sig[i+1] && 
-                smooth_sig[i] > Constants.FEEDBACK_SNR_THRESH) {
-                double prom = getProm(smooth_sig, i, i - 2, i + 2);
-                allBins.add(new Bin((int)Math.round(freq), smooth_sig[i], smooth_sig[i], 0, prom));
+        for (int i = startIdx; i < endIdx; i++) {
+            int freq = i * feedbackFreqSpacing;
+
+            double signal = feedback_spec_db[i];
+            double[] noise1 = Utils.segment(feedback_spec_db, i - 5, i - 2);
+            double[] noise2 = Utils.segment(feedback_spec_db, i + 2, i + 5);
+
+            double val = 0;
+            for (double d : noise1) {
+                val += d;
+            }
+            for (double d : noise2) {
+                val += d;
+            }
+            double noise = val / (noise1.length + noise2.length);
+
+            double snr = signal - noise;
+            double prom = getProm(feedback_spec_db, i, i - 2, i + 2);
+
+            if (snr >= Constants.FEEDBACK_SNR_THRESH) {
+                bins.add(new Bin(freq, snr, signal, noise, prom));
             }
         }
 
-        // 2. Sort by prominence + magnitude
-        Collections.sort(allBins, (b1, b2) -> Double.compare(b2.prom + b2.snr, b1.prom + b1.snr));
+        Collections.sort(bins, (c1, c2) -> Double.compare(c2.prom + c2.snr, c1.prom + c1.snr));
 
-        // Debug: Log top 5 peaks
-        for (int i = 0; i < Math.min(5, allBins.size()); i++) {
-            Bin b = allBins.get(i);
-            Log.d("ALICE_Handshake", String.format("Peak %d: Freq=%d, Mag=%.2f, Prom=%.2f", i, b.freq, b.snr, b.prom));
+        LinkedList<Integer> remove = new LinkedList<>();
+        for (int i = bins.size() - 1; i >= 1; i--) {
+            if (Math.abs(bins.get(i).freq - bins.get(i - 1).freq) == feedbackFreqSpacing) {
+                if (bins.get(i).snr > bins.get(i - 1).snr) {
+                    remove.add(i - 1);
+                } else {
+                    remove.add(i);
+                }
+            }
+        }
+        Collections.sort(remove, Collections.reverseOrder());
+        for (Integer idx : remove) {
+            bins.remove((int) idx);
         }
 
-        if (allBins.size() >= 2) {
-            // Take the two most prominent peaks
-            int f1 = allBins.get(0).freq;
-            int f2 = allBins.get(1).freq;
-            
-            // Ensure they are ordered correctly
-            int[] result = (f1 < f2) ? new int[]{f1, f2} : new int[]{f2, f1};
-            Log.i("ALICE", "Handshake Decoded Frequencies: " + result[0] + "Hz, " + result[1] + "Hz");
-            return result;
+        for (int i = 0; i < Math.min(5, bins.size()); i++) {
+            Bin b = bins.get(i);
+            Log.d("ALICE_Handshake", String.format("Peak %d: Freq=%d, SNR=%.2f, Prom=%.2f", i, b.freq, b.snr, b.prom));
         }
-        
-        if (allBins.size() == 1) return new int[]{allBins.get(0).freq, allBins.get(0).freq};
+
+        if (bins.size() >= 2) {
+            int f1 = bins.get(0).freq;
+            int f2 = bins.get(1).freq;
+            double s1 = bins.get(0).snr;
+            double s2 = bins.get(1).snr;
+
+            Bin hf1 = search(bins, f1 / 2);
+            Bin hf2 = search(bins, f2 / 2);
+            if (hf1 != null && hf1.snr > s1) {
+                f1 = hf1.freq;
+                s1 = hf1.snr;
+            }
+            if (hf2 != null && hf2.snr > s2) {
+                f2 = hf2.freq;
+                s2 = hf2.snr;
+            }
+
+            if (s1 >= Constants.FEEDBACK_SNR_THRESH && s2 >= Constants.FEEDBACK_SNR_THRESH) {
+                int[] result = (f1 < f2) ? new int[]{f1, f2} : new int[]{f2, f1};
+                Log.i("ALICE", "Handshake Decoded Frequencies: " + result[0] + "Hz, " + result[1] + "Hz");
+                return result;
+            }
+        } else if (bins.size() == 1) {
+            return new int[]{bins.get(0).freq, bins.get(0).freq};
+        }
+
         return new int[]{-1, -1};
     }
 

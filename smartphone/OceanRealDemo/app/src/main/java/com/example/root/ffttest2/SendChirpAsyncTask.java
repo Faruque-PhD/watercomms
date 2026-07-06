@@ -324,6 +324,10 @@ public class SendChirpAsyncTask extends AsyncTask<Void, Void, Void> {
                             if (!Constants.work || isCancelled()) break;
                             sendPacket(packet, valid_bins, m_attempt);
                             sleep(1000); // Increased inter-packet gap for echoes and hardware sync
+                            
+                            if (!Constants.work || isCancelled()) break;
+                            sendPacket(packet, valid_bins, m_attempt);
+                            sleep(1000); // Increased inter-packet gap for echoes and hardware sync
                         }
                     } else {
                         sendData(valid_bins, m_attempt);
@@ -412,9 +416,10 @@ public class SendChirpAsyncTask extends AsyncTask<Void, Void, Void> {
                 do {
                     // Bob waits for data chirps repeatedly to capture all packets in the transmission
                     
-                    // Calculate expected length for DataRx based on valid_bins to avoid long unnecessary waits
-                    // Image packets are typically 1096 bits (uncoded). Coded bits = (1096 + K-1) * 2
-                    int uncodedBits = 1096; 
+                    // Acoustic image packets are padded to a fixed payload size so Bob can
+                    // determine the burst length before the packet header is decoded.
+                    int uncodedBits = com.example.root.ffttest2.transport.ImagePacket.serializedSizeBits(
+                            com.example.root.ffttest2.transport.ImagePacketizer.DEFAULT_PAYLOAD_SIZE);
                     int K = Constants.cc[2];
                     int expectedBits = (uncodedBits + K - 1) * 2;
                     
@@ -422,12 +427,15 @@ public class SendChirpAsyncTask extends AsyncTask<Void, Void, Void> {
                     int numCarriers = (valid_bins != null && valid_bins.length >= 2) ? (valid_bins[valid_bins.length-1] - valid_bins[0] + 1) : 60;
                     if (numCarriers <= 0) numCarriers = 1;
                     
+                    // FIXED: Use uniform data_per_sym (matching generateDataSymbols and Decoder)
                     int numrounds;
+                    int data_per_sym_bob;
                     if (Constants.USE_PILOTS) {
                         int pilots_per_sym = (int) Math.ceil((double) numCarriers / Constants.PILOT_SPACING);
-                        int data_per_sym = numCarriers - pilots_per_sym;
-                        numrounds = (int) Math.ceil((double) expectedBits / (double) data_per_sym);
+                        data_per_sym_bob = numCarriers - pilots_per_sym;
+                        numrounds = (int) Math.ceil((double) expectedBits / (double) data_per_sym_bob);
                     } else {
+                        data_per_sym_bob = numCarriers;
                         numrounds = (int) Math.ceil((double) expectedBits / numCarriers);
                     }
                     
@@ -436,7 +444,7 @@ public class SendChirpAsyncTask extends AsyncTask<Void, Void, Void> {
                     int dataLen = PreambleGen.preamble_s().length + Constants.ChirpGap + 
                                   (Constants.Ns + Constants.Cp) * (numrounds + 1);
                     
-                    Log.d("BOB", "Expecting " + numrounds + " data symbols on " + numCarriers + " carriers. Expected samples: " + dataLen);
+                    Log.d("BOB", "Expecting " + numrounds + " data symbols on " + numCarriers + " carriers (" + data_per_sym_bob + " data bins/sym). Expected samples: " + dataLen);
                     
                     // Use persistent = true to keep the microphone running between packets
                     double[] data_signal = Utils.waitForChirp(Constants.SignalType.DataRx, m_attempt, 0, dataLen, true);

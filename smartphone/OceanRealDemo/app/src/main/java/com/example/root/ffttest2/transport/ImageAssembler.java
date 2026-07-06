@@ -140,7 +140,7 @@ public class ImageAssembler {
                 outputStream.write(packet.payload);
             }
 
-            byte[] fullData = outputStream.toByteArray();
+            byte[] fullData = trimImageEnd(outputStream.toByteArray());
             Bitmap bitmap = BitmapFactory.decodeByteArray(fullData, 0, fullData.length, new BitmapFactory.Options());
 
             if (bitmap != null) {
@@ -191,5 +191,38 @@ public class ImageAssembler {
 
         return -1;
     }
-}
 
+    private byte[] trimImageEnd(byte[] data) {
+        if (data == null || data.length < 12) return data;
+
+        int start = findImageStartOffset(data);
+        if (start < 0 || start >= data.length) return data;
+
+        if (start + 12 <= data.length
+                && data[start] == 0x52
+                && data[start + 1] == 0x49
+                && data[start + 2] == 0x46
+                && data[start + 3] == 0x46
+                && data[start + 8] == 0x57
+                && data[start + 9] == 0x45
+                && data[start + 10] == 0x42
+                && data[start + 11] == 0x50) {
+            int riffSize = (data[start + 4] & 0xFF)
+                    | ((data[start + 5] & 0xFF) << 8)
+                    | ((data[start + 6] & 0xFF) << 16)
+                    | ((data[start + 7] & 0xFF) << 24);
+            int end = Math.min(data.length, start + 8 + riffSize);
+            if (end > start) {
+                return java.util.Arrays.copyOfRange(data, start, end);
+            }
+        }
+
+        for (int i = start + 1; i < data.length; i++) {
+            if ((data[i - 1] & 0xFF) == 0xFF && (data[i] & 0xFF) == 0xD9) {
+                return java.util.Arrays.copyOfRange(data, start, i + 1);
+            }
+        }
+
+        return java.util.Arrays.copyOfRange(data, start, data.length);
+    }
+}
