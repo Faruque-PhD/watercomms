@@ -7,7 +7,7 @@ import android.util.Log;
 import java.util.Arrays;
 import java.util.Random;
 
-public class SymbolGeneration {
+public class    SymbolGeneration {
     public static short[] generatePreamble(short[] bits, int[] valid_carrier,
                                            int symreps, boolean preamble, Constants.SignalType sigType) {
         int numDataSyms = 0;

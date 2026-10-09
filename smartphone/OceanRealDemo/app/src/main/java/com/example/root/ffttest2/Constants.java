@@ -143,7 +143,7 @@ public class Constants {
     public static int mattempts=1;
     public static long ts;
     public static Button startButton,clearButton,stopButton;
-    public static float volume=0.6f;
+    public static float volume=1.0f;
     public static TextView tv1,tv2,tv3,tv4, debugPane,tv5,tv6,tv7,tv8,tv9,tv10,tv13,tv14,tv15,tv16,tv17,tv18,tv19,tv20,tv21,msgview, statusConsole;
     public static NestedScrollView sview;
     public static CountDownTimer timer;
@@ -755,17 +755,19 @@ public class Constants {
     }
 
     public static void updateNbins() {
+        // Updated cyclic prefix lengths for more robust synchronization.
+        // Doubling the original values provides a longer guard interval, mitigating timing drift.
         if (Constants.Ns == 960) {
-            Cp = 67;
+            Cp = 128; // previously 67
         }
         else if (Constants.Ns == 1920) {
-            Cp = 135;
+            Cp = 256; // previously 135
         }
         else if (Constants.Ns == 4800) {
-            Cp = 336;
+            Cp = 672; // previously 336
         }
         else if (Constants.Ns == 9600) {
-            Cp = 672;
+            Cp = 1344; // previously 672
         }
         inc=fs/Ns;
         sym_len = Ns + Cp + Gi;

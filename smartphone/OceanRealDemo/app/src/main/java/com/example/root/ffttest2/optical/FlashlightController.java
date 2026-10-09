@@ -11,22 +11,27 @@ import android.os.Looper;
  * Controls the phone's flashlight for OOK (On-Off Keying) transmission.
  */
 public class FlashlightController {
-    private static final long BIT_DURATION_MS = 200; // 5 Hz
-    
-    private Context context;
-    private CameraManager cameraManager;
-    private String cameraId;
-    private Handler handler = new Handler(Looper.getMainLooper());
+    // Bit duration now comes from shared constants for consistency.
+    // Faster rate: default 30 ms (≈33 Hz) – can be tuned via OpticalConstants.
+    // No longer a hard‑coded value.
+    // (If you need a different speed, adjust OpticalConstants.BIT_DURATION_MS.)
+    // Note: PREAMBLE and STOP durations are also taken from constants.
+    private final Context context;
+    private final CameraManager cameraManager;
+    private final String cameraId;
+    private final Handler handler = new Handler(Looper.getMainLooper());
     private boolean isTransmitting = false;
 
     public FlashlightController(Context context) {
         this.context = context;
         this.cameraManager = (CameraManager) context.getSystemService(Context.CAMERA_SERVICE);
+        String id = null;
         try {
-            this.cameraId = cameraManager.getCameraIdList()[0]; // Usually the back camera
+            id = cameraManager.getCameraIdList()[0]; // Usually the back camera
         } catch (CameraAccessException e) {
             e.printStackTrace();
         }
+        this.cameraId = id;
     }
 
     /**
@@ -37,11 +42,11 @@ public class FlashlightController {
         isTransmitting = true;
 
         new Thread(() -> {
-            // Start Preamble (800ms HIGH to wake up receiver and stabilize threshold)
+            // Preamble (HIGH) – duration taken from constants.
             setFlashlight(true);
-            sleep(800);
+            sleep(OpticalConstants.PREAMBLE_MIN_MS);
             setFlashlight(false);
-            sleep(200); // Guard interval
+            sleep(200); // Guard interval between preamble and payload
 
             for (byte b : data) {
                 if (!isTransmitting) break;
@@ -50,12 +55,13 @@ public class FlashlightController {
                     if (!isTransmitting) break;
                     boolean bit = ((encoded >> i) & 1) == 1;
                     setFlashlight(bit);
-                    sleep(BIT_DURATION_MS);
+                    sleep(OpticalConstants.BIT_DURATION_MS);
                 }
             }
 
             setFlashlight(false);
-            sleep(900); // STOP signal
+            // STOP signal – duration taken from constants.
+            sleep(OpticalConstants.STOP_MIN_MS);
             isTransmitting = false;
             if (onComplete != null) {
                 handler.post(onComplete);

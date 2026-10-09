@@ -26,8 +26,9 @@ public class OpticalDetector implements ImageAnalysis.Analyzer {
         void onCalibrationComplete(double threshold);
     }
 
-    private static final long BIT_DURATION_MS = 200; // 5 Hz
-    private static final long PREAMBLE_MIN_MS = 600; // UFlash uses 800ms
+    private static final long BIT_DURATION_MS = 200; // 5 Hz (frame‑level, kept for compatibility)
+    private static final double ROW_DURATION_MS = 0.03; // Approx. 30 µs per row on typical phones (adjust if needed)
+    private static final long PREAMBLE_MIN_MS = 600; // minimum preamble duration (UFlash uses 800ms)
     private static final long STOP_MIN_MS = 800;     // UFlash uses 900ms
     private static final int CALIBRATION_FRAMES = 60; // ~2 seconds at 30fps
 
@@ -105,48 +106,80 @@ public class OpticalDetector implements ImageAnalysis.Analyzer {
         int pixelStride = yPlane.getPixelStride();
         int rowStride = yPlane.getRowStride();
 
-        double avgIntensity = calculateROIIntensity(buffer, width, height, pixelStride, rowStride);
-        
-        if (listener != null) listener.onIntensityChanged(avgIntensity);
-
-        if (currentState == State.CALIBRATING) {
-            calibrationCount++;
-            intensityWindow.add(avgIntensity);
-            if (intensityWindow.size() > WINDOW_SIZE) intensityWindow.removeFirst();
-            
-            if (calibrationCount >= CALIBRATION_FRAMES) {
-                updateThreshold(avgIntensity); // Calculate initial threshold
-                currentState = State.IDLE;
-                lastEdgeTime = timestampMs;
-                if (listener != null) {
-                    listener.onCalibrationComplete(currentThreshold);
-                    listener.onStateChanged("IDLE (CALIBRATED)", 0);
+        // ---------------------------------------------------------------------
+        // 1️⃣  Extract per‑row intensities (rolling‑shutter sampling)
+        // ---------------------------------------------------------------------
+        int[] rowIntensities = extractRowIntensities(buffer, width, height, pixelStride, rowStride);
+        // Feed each row as a separate sample to the existing edge detector.
+        for (int row = 0; row < rowIntensities.length; row++) {
+            double timestampRow = timestampMs + row * ROW_DURATION_MS;
+            double intensity = rowIntensities[row];
+            if (listener != null) listener.onIntensityChanged(intensity);
+            if (currentState == State.CALIBRATING) {
+                // Calibration uses the same per‑row sample stream.
+                calibrationCount++;
+                intensityWindow.add(intensity);
+                if (intensityWindow.size() > WINDOW_SIZE) intensityWindow.removeFirst();
+                if (calibrationCount >= CALIBRATION_FRAMES) {
+                    updateThreshold(intensity);
+                    currentState = State.IDLE;
+                    lastEdgeTime = (long) timestampRow;
+                    if (listener != null) {
+                        listener.onCalibrationComplete(currentThreshold);
+                        listener.onStateChanged("IDLE (CALIBRATED)", 0);
+                    }
+                } else {
+                    if (listener != null) listener.onStateChanged("CALIBRATING", (int)((calibrationCount * 100.0) / CALIBRATION_FRAMES));
                 }
             } else {
-                if (listener != null) listener.onStateChanged("CALIBRATING", (int)((calibrationCount * 100.0) / CALIBRATION_FRAMES));
-            }
-        } else {
-            updateThreshold(avgIntensity);
-            if (currentThreshold != -1) {
-                processSample(avgIntensity > currentThreshold, timestampMs);
+                updateThreshold(intensity);
+                if (currentThreshold != -1) {
+                    processSample(intensity > currentThreshold, (long) timestampRow);
+                }
             }
         }
+        // ---------------------------------------------------------------------
+        // End of per‑row processing – skip original avg‑intensity handling.
+        // ---------------------------------------------------------------------
 
         image.close();
     }
 
+    /**
+     * Extract a per‑row average luminance from the Y‑plane.
+     * Returns an int array where each element corresponds to one sensor row.
+     */
+    private int[] extractRowIntensities(ByteBuffer buffer, int width, int height,
+                                        int pixelStride, int rowStride) {
+        int[] rows = new int[height];
+        byte[] rowBuf = new byte[width * pixelStride];
+        for (int r = 0; r < height; r++) {
+            buffer.position(r * rowStride);
+            buffer.get(rowBuf);
+            long sum = 0;
+            int count = 0;
+            for (int c = 0; c < width * pixelStride; c += pixelStride) {
+                sum += (rowBuf[c] & 0xFF);
+                count++;
+            }
+            rows[r] = (int) (sum / count);
+        }
+        return rows;
+    }
+    
+    // ---------------------------------------------------------------------
+    // Legacy ROI method kept for reference – no longer used in the new flow.
+    // ---------------------------------------------------------------------
     private double calculateROIIntensity(ByteBuffer buffer, int width, int height, int pixelStride, int rowStride) {
-        // Center 40% ROI
+        // Center 40% ROI (kept unchanged for backward compatibility)
         int roiW = (int) (width * 0.4);
         int roiH = (int) (height * 0.4);
         int startX = (width - roiW) / 2;
         int startY = (height - roiH) / 2;
-
         long total = 0;
         int count = 0;
         byte[] rowData = new byte[roiW * pixelStride];
-
-        for (int y = startY; y < startY + roiH; y += 2) { // Subsample rows for speed
+        for (int y = startY; y < startY + roiH; y += 2) {
             buffer.position(y * rowStride + startX * pixelStride);
             buffer.get(rowData);
             for (int x = 0; x < rowData.length; x += pixelStride * 2) {

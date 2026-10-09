@@ -219,8 +219,29 @@ public class Decoder {
                 }
             }
 
-            // Fallback: try whole stream (legacy behavior)
-            if (packet == null) {
+            // Enhanced fallback: try parsing with multiple payload sizes before whole-stream fallback
+        if (packet == null) {
+            // Attempt to parse with common payload sizes (in bytes)
+            int[] payloadSizes = new int[]{256, 128, 64, 32, 16}; // expanded payload options for robustness
+            boolean found = false;
+            for (int payload : payloadSizes) {
+                int totalBits = (com.example.root.ffttest2.transport.ImagePacket.HEADER_SIZE + payload + com.example.root.ffttest2.transport.ImagePacket.CRC_SIZE) * 8;
+                if (uncoded.length() < totalBits) continue;
+                // slide window through uncoded bits
+                for (int offset = 0; offset <= uncoded.length() - totalBits; offset++) {
+                    String candidateBits = uncoded.substring(offset, offset + totalBits);
+                    byte[] candBytes = bitsToBytes(candidateBits);
+                    dumpBytes(candBytes, "candidate_payload_" + payload + "_offset_" + offset);
+                    packet = com.example.root.ffttest2.transport.ImagePacket.fromBytes(candBytes);
+                    if (packet != null) { found = true; break; }
+                    // try lenient if strict fails
+                    packet = com.example.root.ffttest2.transport.ImagePacket.fromBytesLenient(candBytes);
+                    if (packet != null) { android.util.Log.w("Decoder", "Lenient packet accepted for payload " + payload + " at offset " + offset); found = true; break; }
+                }
+                if (found) break;
+            }
+            // Final fallback to whole stream if still not found
+            if (!found) {
                 decodedBytes = bitsToBytes(uncoded);
                 dumpBytes(decodedBytes, "fallback_wholestream");
                 packet = com.example.root.ffttest2.transport.ImagePacket.fromBytes(decodedBytes);
@@ -229,6 +250,7 @@ public class Decoder {
                     if (packet != null) android.util.Log.w("Decoder", "Packet accepted by lenient parser (fallback whole stream)");
                 }
             }
+        }
 
             if (packet != null) {
                 Log.d("BOB", "VALID Image Packet detected! Pkt: " + packet.packetIndex + "/" + packet.totalPackets + " | ID: " + packet.imageId);
