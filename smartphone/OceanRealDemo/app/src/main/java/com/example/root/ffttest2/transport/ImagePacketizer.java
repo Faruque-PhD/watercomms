@@ -11,8 +11,8 @@ import java.util.List;
  */
 public class ImagePacketizer {
     public static final int DEFAULT_PAYLOAD_SIZE = 32;
-    public static final int JPEG_QUALITY = 10; // Ultra-low quality for 100bps channels
-    public static final int RESIZE_LIMIT = 32; // 32x32 is the sweet spot for recognition
+    public static final int JPEG_QUALITY = 10; // Fast preset for low-rate channels
+    public static final int RESIZE_LIMIT = 32; // Fast preset resolution
 
     /**
      * Compresses the bitmap and splits it into packets.
@@ -27,23 +27,36 @@ public class ImagePacketizer {
      * This is required by the acoustic path because Bob must know the packet length before decode.
      */
     public static List<ImagePacket> packetize(Bitmap bitmap, int imageId, int payloadSize, boolean padPayloads) {
-        // Step 0: Resize for transmission efficiency (Strict 32x32 for Color)
+        return packetize(bitmap, imageId, payloadSize, padPayloads, RESIZE_LIMIT, JPEG_QUALITY);
+    }
+
+    /**
+     * Compresses the bitmap using the selected quality preset and splits it into packets.
+     * Higher {@code resizeLimit} and {@code compressionQuality} values improve image quality
+     * at the cost of more packets and a longer transfer.
+     */
+    public static List<ImagePacket> packetize(Bitmap bitmap, int imageId, int payloadSize,
+                                               boolean padPayloads, int resizeLimit, int compressionQuality) {
+        int limit = Math.max(1, resizeLimit);
+        int quality = Math.max(0, Math.min(100, compressionQuality));
+
+        // Step 0: Resize for transmission efficiency while preserving aspect ratio.
         int width = bitmap.getWidth();
         int height = bitmap.getHeight();
-        if (width > RESIZE_LIMIT || height > RESIZE_LIMIT) {
-            float scale = Math.min((float) RESIZE_LIMIT / width, (float) RESIZE_LIMIT / height);
+        if (width > limit || height > limit) {
+            float scale = Math.min((float) limit / width, (float) limit / height);
             bitmap = Bitmap.createScaledBitmap(bitmap, Math.round(width * scale), Math.round(height * scale), true);
         }
 
         // Step 1: Compress to WebP (preserving color)
         ByteArrayOutputStream stream = new ByteArrayOutputStream();
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-            bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSY, JPEG_QUALITY, stream);
+            bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSY, quality, stream);
         } else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.ICE_CREAM_SANDWICH) {
             // Fallback for older but still modern versions
-            bitmap.compress(Bitmap.CompressFormat.WEBP, JPEG_QUALITY, stream);
+            bitmap.compress(Bitmap.CompressFormat.WEBP, quality, stream);
         } else {
-            bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, stream);
+            bitmap.compress(Bitmap.CompressFormat.JPEG, quality, stream);
         }
         byte[] imageData = stream.toByteArray();
 

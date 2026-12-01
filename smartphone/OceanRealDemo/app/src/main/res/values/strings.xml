@@ -1,3 +1,8 @@
 <resources>
     <string name="app_name">OceanRealDemo</string>
+    <string-array name="quality_preset_labels">
+        <item>Fast 32</item>
+        <item>Balanced 48</item>
+        <item>High 64</item>
+    </string-array>
 </resources>

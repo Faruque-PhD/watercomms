@@ -2,13 +2,16 @@ package com.example.root.ffttest2;
 
 import android.content.Intent;
 import android.graphics.Bitmap;
+import android.hardware.camera2.TotalCaptureResult;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.MediaStore;
 import android.view.View;
+import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.ImageView;
 import android.widget.ProgressBar;
+import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -28,9 +31,13 @@ import androidx.camera.lifecycle.ProcessCameraProvider;
 import androidx.camera.view.PreviewView;
 import androidx.core.content.ContextCompat;
 
+import com.example.root.ffttest2.acoustic.FastAcousticLink;
 import com.example.root.ffttest2.optical.FlashlightController;
 import com.example.root.ffttest2.optical.FourB5B;
 import com.example.root.ffttest2.optical.OpticalDetector;
+import com.example.root.ffttest2.optical.UflashCodec;
+import com.example.root.ffttest2.optical.UflashReceiver;
+import com.example.root.ffttest2.optical.UflashTransmitter;
 import com.example.root.ffttest2.transport.ImageAssembler;
 import com.example.root.ffttest2.transport.ImagePacket;
 import com.example.root.ffttest2.transport.ImagePacketizer;
@@ -44,10 +51,22 @@ import java.util.concurrent.ExecutionException;
 public class DashboardActivity extends AppCompatActivity implements ImageAssembler.AssemblyListener {
 
     private static final int PICK_IMAGE_REQUEST = 1;
-    
+
+    // Direct-transfer payload sizes. Optical packets fill one fixed 952-bit UFlash frame.
+    private static final int ACOUSTIC_PAYLOAD_SIZE = 64;
+    private static final int OPTICAL_PAYLOAD_SIZE = 108;
+    private static final int OPTICAL_PACKET_BYTES = 119;
+    private static final long OPTICAL_SLOT_MS = 35L;
+
+    // Image quality presets: Fast 32px/q10, Balanced 48px/q50, High 64px/q60.
+    private static final int[] QUALITY_RESOLUTIONS = {32, 48, 64};
+    private static final int[] QUALITY_COMPRESSION = {10, 50, 60};
+    private static final int DEFAULT_QUALITY_INDEX = 1;
+
     private ImageView sourceImage, reconstructedImage, channelIcon;
     private TextView statusConsole;
     private Button igniteButton, listenButton, captureButton, cameraToggleButton, stopAllButton;
+    private Spinner qualitySpinner;
     private PreviewView alignmentPreview;
 
     private boolean isAcoustic = true;
@@ -60,6 +79,9 @@ public class DashboardActivity extends AppCompatActivity implements ImageAssembl
     private FlashlightController flashlightController;
     private ImageAssembler imageAssembler;
     private OpticalDetector opticalDetector;
+    private UflashReceiver uflashReceiver;
+    private UflashTransmitter uflashTransmitter;
+    private FastAcousticLink acousticLink;
     private ImageCapture imageCapture;
     private Camera camera; // Added to hold camera reference for locking
 
@@ -85,13 +107,50 @@ public class DashboardActivity extends AppCompatActivity implements ImageAssembl
         captureButton = findViewById(R.id.captureButton);
         cameraToggleButton = findViewById(R.id.cameraToggleButton);
         stopAllButton = findViewById(R.id.stopAllButton);
+        qualitySpinner = findViewById(R.id.qualitySpinner);
         alignmentPreview = findViewById(R.id.alignmentPreview);
         circularProgress = findViewById(R.id.circularProgress);
+
+        ArrayAdapter<CharSequence> qualityAdapter = ArrayAdapter.createFromResource(
+                this, R.array.quality_preset_labels, android.R.layout.simple_spinner_item);
+        qualityAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        qualitySpinner.setAdapter(qualityAdapter);
+        if (savedInstanceState == null) {
+            qualitySpinner.setSelection(DEFAULT_QUALITY_INDEX);
+        }
 
         // Core Components
         flashlightController = new FlashlightController(this);
         imageAssembler = new ImageAssembler(this);
         Decoder.setImageAssembler(imageAssembler);
+        uflashTransmitter = new UflashTransmitter(this);
+        acousticLink = new FastAcousticLink(this, new FastAcousticLink.Listener() {
+            @Override public void onStatus(String message) {
+                runOnUiThread(() -> statusConsole.setText(message));
+            }
+            @Override public void onProgress(int done, int total) {
+                runOnUiThread(() -> {
+                    circularProgress.setVisibility(View.VISIBLE);
+                    circularProgress.setMax(total);
+                    circularProgress.setProgress(done);
+                });
+            }
+            @Override public void onPacket(ImagePacket packet) {
+                runOnUiThread(() -> {
+                    statusConsole.setText("Acoustic Packet Rcvd: " + (packet.packetIndex + 1) + "/" + packet.totalPackets);
+                    imageAssembler.addPacket(packet);
+                });
+            }
+            @Override public void onComplete() {
+                runOnUiThread(() -> {
+                    statusConsole.setText("Acoustic Transmission Complete.");
+                    circularProgress.setVisibility(View.GONE);
+                });
+            }
+            @Override public void onError(String error) {
+                runOnUiThread(() -> statusConsole.setText("Acoustic Error: " + error));
+            }
+        });
         
         MainActivity.setActivity(this);
         Constants.statusConsole = statusConsole;
@@ -166,11 +225,17 @@ public class DashboardActivity extends AppCompatActivity implements ImageAssembl
     private void stopEverything() {
         isTransmitting = false; // Stop flashlight loops
         isListening = false;
+        targetDecodingState = false;
         
-        MainActivity.stopMethod(); // Stop acoustic
+        MainActivity.stopMethod(); // Stop legacy acoustic path
+        if (acousticLink != null) acousticLink.stop();
+        if (uflashTransmitter != null) uflashTransmitter.cancel();
         
         if (opticalDetector != null) {
             opticalDetector.setDecoding(false);
+        }
+        if (uflashReceiver != null) {
+            uflashReceiver.setDecoding(false);
         }
 
         listenButton.setText(isAcoustic ? "LISTEN" : "START DECODING");
@@ -189,6 +254,8 @@ public class DashboardActivity extends AppCompatActivity implements ImageAssembl
                     return;
                 }
             } else {
+                // Set the decoding state first so camera setup binds the single-stream RX path.
+                targetDecodingState = true;
                 if (!isCameraActive) {
                     toggleCamera();
                 }
@@ -201,14 +268,16 @@ public class DashboardActivity extends AppCompatActivity implements ImageAssembl
             listenButton.setBackgroundTintList(android.content.res.ColorStateList.valueOf(android.graphics.Color.RED));
             
             if (isAcoustic) {
-                statusConsole.setText("ACOUSTIC LISTENING ACTIVE...");
                 Constants.user = Constants.User.Bob;
-                MainActivity.startMethod(this);
+                acousticLink.startReceiving();
             } else {
                 statusConsole.setText("OPTICAL DECODER ACTIVE...");
                 targetDecodingState = true;
                 if (opticalDetector != null) {
-                    opticalDetector.setDecoding(true);
+                    opticalDetector.setDecoding(false);
+                }
+                if (uflashReceiver != null) {
+                    uflashReceiver.setDecoding(true);
                 }
             }
         } else {
@@ -217,13 +286,16 @@ public class DashboardActivity extends AppCompatActivity implements ImageAssembl
             statusConsole.setText(isAcoustic ? "Acoustic Listening Stopped." : "Optical Decoding Paused.");
             
             if (isAcoustic) {
-                MainActivity.stopMethod();
+                acousticLink.stop();
             } else {
                 targetDecodingState = false;
                 if (opticalDetector != null) {
                     opticalDetector.setDecoding(false);
-                    lockCameraSettings(false);
                 }
+                if (uflashReceiver != null) {
+                    uflashReceiver.setDecoding(false);
+                }
+                lockCameraSettings(false);
             }
             circularProgress.setVisibility(View.GONE);
         }
@@ -310,8 +382,9 @@ public class DashboardActivity extends AppCompatActivity implements ImageAssembl
             // Trigger acoustic transmission if implemented
         } else {
             statusConsole.setText("Optical Sending: " + commandName);
+            final byte[] commandBytes = commandName.getBytes(java.nio.charset.StandardCharsets.UTF_8);
             new Thread(() -> {
-                transmitSync(commandName.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                transmitOpticalPayload(commandBytes);
                 runOnUiThread(() -> statusConsole.setText("Optical Transmission Complete."));
             }).start();
         }
@@ -358,23 +431,27 @@ public class DashboardActivity extends AppCompatActivity implements ImageAssembl
         }
 
         Constants.user = Constants.User.Alice;
-        // Even smaller payload for Optical to ensure we get progress updates more often
-        int payloadSize = isAcoustic ? ImagePacketizer.DEFAULT_PAYLOAD_SIZE : 32; 
+        int qualityIndex = getSelectedQualityIndex();
+        int payloadSize = isAcoustic ? ACOUSTIC_PAYLOAD_SIZE : OPTICAL_PAYLOAD_SIZE;
         List<ImagePacket> packets = ImagePacketizer.packetize(
                 selectedBitmap,
                 (int) System.currentTimeMillis(),
                 payloadSize,
-                isAcoustic);
+                true,
+                QUALITY_RESOLUTIONS[qualityIndex],
+                QUALITY_COMPRESSION[qualityIndex]);
         
-        int estSecondsPerPacket = isAcoustic ? 3 * 2 : (payloadSize + 9) * 2;
-        statusConsole.setText("Igniting Transmission...\nPackets: " + packets.size() + " (Est: " + (packets.size() * estSecondsPerPacket / 60) + " mins " + (packets.size() * estSecondsPerPacket % 60) + " secs)");
+        int estSecondsPerPacket = isAcoustic ? 6 : (int) UflashCodec.frameSlots(
+                OPTICAL_PACKET_BYTES * 8, UflashCodec.RATE_SEVEN_EIGHTHS) * 35 / 1000;
+        String qualityLabel = getResources().getStringArray(R.array.quality_preset_labels)[qualityIndex];
+        statusConsole.setText("Igniting " + qualityLabel + "...\nPackets: " + packets.size() + " (Est: " + (packets.size() * estSecondsPerPacket / 60) + " mins " + (packets.size() * estSecondsPerPacket % 60) + " secs)");
         circularProgress.setVisibility(View.VISIBLE);
         circularProgress.setProgress(0);
         circularProgress.setMax(packets.size());
 
         if (isAcoustic) {
             Constants.work = true;
-            new SendChirpAsyncTask(this, packets).execute();
+            acousticLink.sendImage(packets);
         } else {
             isTransmitting = true;
             // Optical transmission - unbind camera first to free flash resources
@@ -383,11 +460,11 @@ public class DashboardActivity extends AppCompatActivity implements ImageAssembl
                 try {
                     ProcessCameraProvider cameraProvider = cameraProviderFuture.get();
                     cameraProvider.unbindAll(); // Crucial for Flashlight access in some devices
-                    
-                    // Give the OS a moment to fully release camera hardware
-                    try { Thread.sleep(500); } catch (InterruptedException e) {}
-                    
+
                     new Thread(() -> {
+                        // Give the OS a moment to fully release camera hardware. Keep this off
+                        // the main thread so the UI stays responsive during the 500 ms gap.
+                        try { Thread.sleep(500); } catch (InterruptedException e) {}
                         for (int i = 0; i < packets.size() && isTransmitting; i++) {
                             final int idx = i;
                             final byte[] packetData = packets.get(i).toBytes();
@@ -396,8 +473,8 @@ public class DashboardActivity extends AppCompatActivity implements ImageAssembl
                                 circularProgress.setProgress(idx + 1);
                             });
                             
-                            // Using a simple blocking transmit approach for reliability
-                            transmitSync(packetData);
+                            // UFlash-style framed transmit with FEC, RLL and CRC.
+                            transmitOpticalPayload(packetData);
                         }
                         isTransmitting = false;
                         runOnUiThread(() -> {
@@ -414,26 +491,25 @@ public class DashboardActivity extends AppCompatActivity implements ImageAssembl
         }
     }
 
-    private void transmitSync(byte[] data) {
-        // Start Preamble (800ms HIGH to wake up receiver and stabilize threshold)
-        flashlightController.setFlashlight(true);
-        try { Thread.sleep(800); } catch (InterruptedException e) {}
-        flashlightController.setFlashlight(false);
-        try { Thread.sleep(200); } catch (InterruptedException e) {} // Guard interval
-
-        // Data Bits
-        for (byte b : data) {
-            if (!isTransmitting) break;
-            int encoded = FourB5B.encode(b);
-            for (int i = 9; i >= 0; i--) {
-                if (!isTransmitting) break;
-                boolean bit = ((encoded >> i) & 1) == 1;
-                flashlightController.setFlashlight(bit);
-                try { Thread.sleep(200); } catch (InterruptedException e) {} // 5 Hz
-            }
+    private int getSelectedQualityIndex() {
+        int index = qualitySpinner != null ? qualitySpinner.getSelectedItemPosition() : DEFAULT_QUALITY_INDEX;
+        if (index < 0 || index >= QUALITY_RESOLUTIONS.length) {
+            return DEFAULT_QUALITY_INDEX;
         }
-        flashlightController.setFlashlight(false);
-        try { Thread.sleep(900); } catch (InterruptedException e) {} // STOP signal (900ms LOW)
+        return index;
+    }
+
+    private void transmitSync(byte[] data) {
+        // Legacy OOK path kept only as a fallback reference; the main path uses UFlash framing.
+        transmitOpticalPayload(data);
+    }
+
+    /** Blocks until one UFlash-framed optical packet has been sent. */
+    private void transmitOpticalPayload(byte[] data) {
+        byte[] padded = java.util.Arrays.copyOf(data, OPTICAL_PACKET_BYTES);
+        int[] payloadBits = UflashCodec.bitsFromBytes(padded, OPTICAL_PACKET_BYTES * 8);
+        int[] frame = UflashCodec.buildFrame(payloadBits, UflashCodec.RATE_SEVEN_EIGHTHS);
+        uflashTransmitter.transmit(frame, OPTICAL_SLOT_MS, (done, total) -> { });
     }
 
     @ExperimentalCamera2Interop
@@ -452,140 +528,74 @@ public class DashboardActivity extends AppCompatActivity implements ImageAssembl
 
                 imageCapture = new ImageCapture.Builder().build();
 
-                opticalDetector = new OpticalDetector(new OpticalDetector.OpticalListener() {
-                    private StringBuilder bitStream = new StringBuilder();
-                    private StringBuilder textAccumulator = new StringBuilder();
-
-                    @Override
-                    public void onCalibrationComplete(double threshold) {
-                        runOnUiThread(() -> {
-                            statusConsole.setText("Calibration Done. Locking Camera.");
-                            statusConsole.setTag(System.currentTimeMillis() + 2000);
-                            lockCameraSettings(true);
-                        });
-                    }
-
-                    @Override
-                    public void onBitDetected(boolean bit) {
-                    }
-
-                    @Override
-                    public void onByteReceived(byte b) {
-                        // 1. Accumulate as potential text (Quick Commands)
-                        char c = (char) (b & 0xFF);
-                        if (c >= 32 && c <= 126) { // Printable ASCII
-                            textAccumulator.append(c);
-                        } else {
-                            // Only reset if we haven't found a command yet
-                            if (textAccumulator.length() < 2) textAccumulator.setLength(0);
-                        }
-
-                        if (textAccumulator.length() >= 2) {
-                            final String msg = textAccumulator.toString();
-                            android.util.Log.d("DashboardActivity", "DECODED TEXT: " + msg);
-                            runOnUiThread(() -> {
-                                statusConsole.setText("Decoded Text: " + msg);
-                                // Hold this message for a bit longer
-                                statusConsole.setTag(System.currentTimeMillis() + 3000); 
-                            });
-                        }
-
-                        // 2. Accumulate as bits for ImagePackets
-                        String s = String.format("%8s", Integer.toBinaryString(b & 0xFF)).replace(' ', '0');
-                        bitStream.append(s);
-
-                        // Keep buffer length limited
-                        if (bitStream.length() > 10000) bitStream.delete(0, 5000);
-
-                        // MAGIC HEADER: 'OR' (0x4F, 0x52)
-                        String magic = "0100111101010010";
-                        int idx = bitStream.indexOf(magic);
-
-                        if (idx != -1) {
-                            int payloadSize = isAcoustic ? ImagePacketizer.DEFAULT_PAYLOAD_SIZE : 32;
-                            int totalPacketBits = (ImagePacket.HEADER_SIZE + payloadSize) * 8;
-                            
-                            if (bitStream.length() >= idx + totalPacketBits) {
-                                String packetBits = bitStream.substring(idx, idx + totalPacketBits);
-                                byte[] data = bitStringToBytes(packetBits);
-                                try {
-                                    ImagePacket packet = ImagePacket.fromBytes(data);
-                                    if (packet != null) {
-                                        android.util.Log.i("OpticalDetector", "VALID PACKET! Pkt: " + packet.packetIndex + "/" + packet.totalPackets);
-                                        runOnUiThread(() -> {
-                                            statusConsole.setText("Optical Packet Rcvd: " + (packet.packetIndex + 1) + "/" + packet.totalPackets);
-                                            statusConsole.setTag(System.currentTimeMillis() + 2000);
-                                            imageAssembler.addPacket(packet);
-                                        });
-                                        bitStream.delete(0, idx + totalPacketBits);
-                                    } else {
-                                        // Found magic but not a valid packet structure, skip it
-                                        bitStream.delete(0, idx + 8);
-                                    }
-                                } catch (Exception e) {
-                                    bitStream.delete(0, idx + 8);
-                                }
-                            } else if (bitStream.length() > idx + totalPacketBits + 800) {
-                                // We've waited a long time (800+ bits) and still haven't finished this packet.
-                                // It's likely a false positive or corrupted. Skip the magic.
-                                bitStream.delete(0, idx + 8);
+                uflashReceiver = new UflashReceiver(
+                        OPTICAL_PACKET_BYTES * 8,
+                        OPTICAL_SLOT_MS,
+                        UflashCodec.RATE_SEVEN_EIGHTHS,
+                        new UflashReceiver.Listener() {
+                            @Override public void onStatus(String status) {
+                                runOnUiThread(() -> {
+                                    Object tag = statusConsole.getTag();
+                                    if (tag instanceof Long && System.currentTimeMillis() < (Long) tag) return;
+                                    statusConsole.setText(status);
+                                });
                             }
-                        }
-                    }
-
-                    private byte[] bitStringToBytes(String s) {
-                        byte[] b = new byte[s.length() / 8];
-                        for (int i = 0; i < b.length; i++) {
-                            b[i] = (byte) Integer.parseInt(s.substring(i * 8, i * 8 + 8), 2);
-                        }
-                        return b;
-                    }
-
-                    @Override
-                    public void onIntensityChanged(double intensity) {
-                    }
-
-                    @Override
-                    public void onStateChanged(String state, int progress) {
-                        runOnUiThread(() -> {
-                            // Check if there's a priority message currently being displayed
-                            Object tag = statusConsole.getTag();
-                            if (tag instanceof Long) {
-                                if (System.currentTimeMillis() < (Long) tag) {
-                                    return; // Don't overwrite yet
-                                }
-                            }
-
-                            if (state.equals("RECEIVING")) {
-                                circularProgress.setVisibility(View.VISIBLE);
-                                circularProgress.setIndeterminate(true);
-                                statusConsole.setText("Decoding Bits: " + progress);
-                            } else if (state.equals("SYNCING")) {
-                                circularProgress.setVisibility(View.VISIBLE);
-                                circularProgress.setIndeterminate(false);
-                                circularProgress.setMax(3);
-                                circularProgress.setProgress(progress);
-                                statusConsole.setText("Syncing Optical Signal: " + progress + "/3");
-                            } else {
-                                circularProgress.setVisibility(View.GONE);
-                                statusConsole.setText("Optical Status: " + state);
+                            @Override public void onDecoded(byte[] bytes) {
+                                ImagePacket packet = ImagePacket.fromBytes(bytes);
+                                if (packet == null) return;
+                                android.util.Log.i("UflashReceiver", "Valid optical packet "
+                                        + packet.packetIndex + "/" + packet.totalPackets);
+                                runOnUiThread(() -> {
+                                    statusConsole.setText("Optical Packet Rcvd: "
+                                            + (packet.packetIndex + 1) + "/" + packet.totalPackets);
+                                    statusConsole.setTag(System.currentTimeMillis() + 2000);
+                                    circularProgress.setVisibility(View.VISIBLE);
+                                    circularProgress.setMax(packet.totalPackets);
+                                    circularProgress.setProgress(packet.packetIndex + 1);
+                                    imageAssembler.addPacket(packet);
+                                });
                             }
                         });
-                    }
-                });
+                uflashReceiver.setDecoding(targetDecodingState);
 
-                // Apply the pending state (crucial for race condition fix)
-                opticalDetector.setDecoding(targetDecodingState);
-
+                // Match the verified UFlash Camera2 receiver: a 1280x720 YUV stream gives a
+                // stable 30 fps rolling-shutter sample cadence. Without an explicit rotation,
+                // CameraX selects 1440x1440 here and boundary samples drift into adjacent
+                // slots every ~20 bits.
                 ImageAnalysis.Builder analysisBuilder = new ImageAnalysis.Builder()
-                        .setTargetResolution(new android.util.Size(320, 240))
+                        .setTargetRotation(android.view.Surface.ROTATION_90)
+                        .setTargetResolution(new android.util.Size(1280, 720))
                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST);
 
+                // CameraX ImageInfo does not expose CaptureResult in 1.2.3. Capture the sensor's
+                // rolling-shutter skew directly so row timestamps match the UFlash reference.
+                final UflashReceiver rx = uflashReceiver;
+                new Camera2Interop.Extender<>(analysisBuilder).setSessionCaptureCallback(
+                        new android.hardware.camera2.CameraCaptureSession.CaptureCallback() {
+                            @Override
+                            public void onCaptureCompleted(
+                                    android.hardware.camera2.CameraCaptureSession session,
+                                    android.hardware.camera2.CaptureRequest request,
+                                    TotalCaptureResult result) {
+                                Long skew = result.get(
+                                        android.hardware.camera2.CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW);
+                                if (skew != null && skew > 0) rx.setRollingShutterSkewNs(skew);
+                            }
+                        });
+
                 ImageAnalysis imageAnalysis = analysisBuilder.build();
-                imageAnalysis.setAnalyzer(ContextCompat.getMainExecutor(this), opticalDetector);
+                imageAnalysis.setAnalyzer(ContextCompat.getMainExecutor(this), uflashReceiver);
 
                 cameraProvider.unbindAll();
-                camera = cameraProvider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview, imageAnalysis, imageCapture);
+                if (targetDecodingState) {
+                    // UFlash RX uses one YUV stream at 30 fps. Preview + capture use cases
+                    // reduce this device to ~20 fps and create soft-symbol erasures.
+                    camera = cameraProvider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, imageAnalysis);
+                } else {
+                    camera = cameraProvider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA,
+                            preview, imageAnalysis, imageCapture);
+                }
+                if (targetDecodingState) lockCameraSettings(true);
 
             } catch (ExecutionException | InterruptedException e) {
                 e.printStackTrace();
@@ -597,15 +607,33 @@ public class DashboardActivity extends AppCompatActivity implements ImageAssembl
     private void lockCameraSettings(boolean lock) {
         if (camera == null) return;
         
-        android.util.Log.d("DashboardActivity", "Setting Camera Lock: " + lock);
+        android.util.Log.d("DashboardActivity", "Setting optical camera controls: " + lock);
         Camera2CameraControl extender = Camera2CameraControl.from(camera.getCameraControl());
-        
-        CaptureRequestOptions options = new CaptureRequestOptions.Builder()
+
+        CaptureRequestOptions.Builder builder = new CaptureRequestOptions.Builder()
                 .setCaptureRequestOption(android.hardware.camera2.CaptureRequest.CONTROL_AE_LOCK, lock)
-                .setCaptureRequestOption(android.hardware.camera2.CaptureRequest.CONTROL_AWB_LOCK, lock)
-                .build();
-        
-        extender.setCaptureRequestOptions(options);
+                .setCaptureRequestOption(android.hardware.camera2.CaptureRequest.CONTROL_AWB_LOCK, lock);
+
+        if (lock) {
+            // UFlash reliable baseline: manual 300 us exposure, ISO 100, 30 fps, no processing.
+            builder.setCaptureRequestOption(android.hardware.camera2.CaptureRequest.CONTROL_MODE,
+                    android.hardware.camera2.CaptureRequest.CONTROL_MODE_OFF)
+                    .setCaptureRequestOption(android.hardware.camera2.CaptureRequest.CONTROL_AE_MODE,
+                            android.hardware.camera2.CaptureRequest.CONTROL_AE_MODE_OFF)
+                    .setCaptureRequestOption(android.hardware.camera2.CaptureRequest.CONTROL_AF_MODE,
+                            android.hardware.camera2.CaptureRequest.CONTROL_AF_MODE_OFF)
+                    .setCaptureRequestOption(android.hardware.camera2.CaptureRequest.SENSOR_EXPOSURE_TIME, 300000L)
+                    .setCaptureRequestOption(android.hardware.camera2.CaptureRequest.SENSOR_SENSITIVITY, 100)
+                    .setCaptureRequestOption(android.hardware.camera2.CaptureRequest.SENSOR_FRAME_DURATION, 33333333L)
+                    .setCaptureRequestOption(android.hardware.camera2.CaptureRequest.NOISE_REDUCTION_MODE,
+                            android.hardware.camera2.CaptureRequest.NOISE_REDUCTION_MODE_OFF)
+                    .setCaptureRequestOption(android.hardware.camera2.CaptureRequest.EDGE_MODE,
+                            android.hardware.camera2.CaptureRequest.EDGE_MODE_OFF)
+                    .setCaptureRequestOption(android.hardware.camera2.CaptureRequest.FLASH_MODE,
+                            android.hardware.camera2.CaptureRequest.FLASH_MODE_OFF);
+        }
+
+        extender.setCaptureRequestOptions(builder.build());
     }
 
     @Override

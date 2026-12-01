@@ -24,6 +24,15 @@
             android:textStyle="bold"
             android:textSize="18sp" />
 
+        <Spinner
+            android:id="@+id/qualitySpinner"
+            android:layout_width="104dp"
+            android:layout_height="36dp"
+            android:layout_marginEnd="8dp"
+            android:contentDescription="Image quality"
+            android:entries="@array/quality_preset_labels"
+            android:spinnerMode="dropdown" />
+
         <ImageView
             android:id="@+id/channelIcon"
             android:layout_width="30dp"
